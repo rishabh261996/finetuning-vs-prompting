@@ -8,36 +8,36 @@ The goal is to answer a practical engineering question:
 
 ## What this project does
 
-- Loads a small, public sample from the [Hendrycks MATH dataset](https://github.com/hendrycks/math).
-- Predicts one of the dataset's mathematical subject labels from a question.
+- Loads a modest sample from the [Hendrycks MATH dataset](https://huggingface.co/datasets/EleutherAI/hendrycks_math).
+- Predicts one of seven mathematical subject labels from a problem statement.
 - Evaluates the same held-out examples with:
   1. Few-shot prompting using the base instruction model.
   2. The same base model with a LoRA adapter trained on the training split.
-- Reports accuracy, macro F1, per-example inference latency, and transparent cost proxies.
+- Reports accuracy, macro F1, per-example inference latency, generated token count, and measured runtime. It does not invent a dollar cost for local compute.
 
-**Scope note:** MATH is a benchmark of competition-level mathematics problems with subject categories. It is not a general dataset of everyday student questions, and its labels do not represent a calibrated difficulty scale. This first version deliberately evaluates subject classification only.
+**Scope note:** MATH is a benchmark of competition-level mathematics problems. Its subject categories are used as the classification labels. Its records also contain a difficulty level, but this focused first version evaluates subject classification only; it is not a general dataset of everyday student questions.
 
 ## Architecture
 
 ```text
-Hendrycks MATH dataset
+Hendrycks MATH dataset (train partitions only)
        |
- deterministic train / validation / test split
+ deterministic stratified train / validation / test split
        |
-       +--------------------+
-       |                    |
- Few-shot prompting    LoRA fine-tuning
-       |                    |
-       +---------+----------+
-                 |
-        shared held-out test set
-                 |
- accuracy / macro-F1 / latency / cost proxies
-                 |
-          comparison_results.csv
+       +---------------------+
+       |                     |
+ Few-shot prompting     LoRA fine-tuning
+       |                     |
+       +----------+----------+
+                  |
+         same held-out test set
+                  |
+   accuracy / macro-F1 / latency / token count
+                  |
+       comparison_results.csv + JSON
 ```
 
-## Quick start (CPU-friendly evaluation)
+## Quick start
 
 Python 3.10+ is recommended.
 
@@ -51,46 +51,69 @@ pip install -r requirements.txt
 python -m src.cli --help
 ```
 
-The first inference run downloads the model and dataset from Hugging Face.
+The first run downloads the model and dataset from Hugging Face. Prepare the data:
+
+```bash
+python -m src.cli prepare-data --train-size 1000 --validation-size 100 --test-size 200
+```
+
+Run the few-shot baseline:
+
+```bash
+python -m src.cli evaluate-prompting --test-size 100 --shots 2
+```
 
 ## Google Colab: train the LoRA adapter
 
-1. Open the project in Colab or clone it in a fresh notebook.
+1. Open [the Colab notebook](notebooks/colab_finetune.ipynb) in Google Colab.
 2. Set **Runtime → Change runtime type → T4 GPU** (or another supported CUDA GPU).
-3. Run:
+3. Run the notebook cells in order, or use:
 
 ```bash
 !git clone https://github.com/rishabh261996/finetuning-vs-prompting.git
 %cd finetuning-vs-prompting
 !pip install -r requirements-colab.txt
-!python -m src.cli prepare-data --train-size 1000 --test-size 200
-!python -m src.cli train --train-size 1000 --output-dir artifacts/lora-adapter
+!python -m src.cli prepare-data --train-size 1000 --validation-size 100 --test-size 200
+!python -m src.cli train --epochs 2 --max-length 512
 ```
 
-The training script uses a modest subset and sequence length so the experiment is practical on a Colab GPU. Adjust counts only after the first run succeeds.
+The initial configuration is intentionally modest for a Colab GPU. The script trains only LoRA adapter parameters and masks prompt tokens from the training loss so the objective focuses on predicting the subject label. A CUDA GPU is required for training.
 
 ## Run the comparison
 
-After a LoRA adapter exists:
+After training has produced `artifacts/lora-adapter`:
 
 ```bash
 python -m src.cli compare \
   --adapter artifacts/lora-adapter \
   --test-size 100 \
+  --shots 2 \
   --output results/comparison_results.csv
 ```
 
-For a prompting-only run (useful before training):
+This writes:
+- `comparison_results.csv`: one summary row per method.
+- `comparison_results.json`: the same summary in JSON.
+- `comparison_results_prompting_details.csv`: per-example baseline results.
+- `comparison_results_lora_details.csv`: per-example adapter results.
+
+Classify one new question:
 
 ```bash
-python -m src.cli evaluate-prompting --test-size 100
+python -m src.cli classify --question "Find the area of a circle with radius 4."
+```
+
+To use the trained adapter for a single question:
+
+```bash
+python -m src.cli classify --adapter artifacts/lora-adapter --question "Find the area of a circle with radius 4."
 ```
 
 ## Dataset and data leakage safeguards
 
-The project uses `EleutherAI/hendrycks_math` through Hugging Face Datasets. It performs a deterministic stratified split from the public training split into train, validation, and test partitions. The official test split is not mixed into training. Few-shot examples are drawn only from the training partition and are not the evaluated test examples.
+The project uses the seven configurations of `EleutherAI/hendrycks_math` through Hugging Face Datasets. A deterministic stratified split is created from each configuration's public **training split** into local train, validation, and test CSV files. The dataset's official test split is not included in this experiment. Few-shot demonstrations are sampled only from the local training split and are separate from evaluated examples.
 
-The CLI can cap each split for a quick experiment. Set a fixed seed to make the selection reproducible.
+The split sizes are configurable and a fixed seed makes selection reproducible. Keep the same prepared split files when comparing methods.
 
 ## Metrics and interpretation
 
@@ -98,67 +121,77 @@ The CLI can cap each split for a quick experiment. Set a fixed seed to make the 
 |---|---|
 | Accuracy | Fraction of predictions exactly correct |
 | Macro F1 | Unweighted mean F1 across subject classes |
-| Mean latency | Average wall-clock time per example |
-| P50 / P95 latency | Median / 95th percentile per-example latency |
-| Cost proxy | Tokens processed and measured runtime; dollar cost is left blank unless you provide an actual hardware/provider rate |
+| Mean / P50 / P95 latency | Per-example wall-clock inference time |
+| Generated tokens | Total tokens generated by the model |
+| Cost (USD) | Reported as null for local Colab compute unless a real rate is supplied |
 
-The local GPU experiment does not have a universal dollar cost. The report records measured time and token counts rather than inventing a cloud price. A fair comparison should use the same device, test examples, generation limits, and prompt context where possible.
+A fair comparison should use the same model revision, held-out examples, hardware, and generation settings. Latency can vary with GPU type, caching, and model warm-up. The CLI records measured values; it does not claim a universal dollar cost.
 
 ## CLI commands
 
 - `prepare-data`: download and create deterministic CSV splits.
-- `evaluate-prompting`: evaluate the base model with few-shot examples.
-- `train`: train a LoRA adapter.
-- `compare`: evaluate prompting and adapter models on the same test sample and write CSV/JSON metrics.
-- `classify`: classify one question with prompting or a trained adapter.
+- `evaluate-prompting`: evaluate the base model using few-shot examples.
+- `train`: train a LoRA adapter (CUDA required).
+- `compare`: evaluate prompting and a saved adapter on the same test examples.
+- `classify`: classify one question with prompting or an adapter.
 
 See `python -m src.cli COMMAND --help` for options.
-
-## Colab notebook
-
-A guided notebook is provided at [notebooks/colab_finetune.ipynb](notebooks/colab_finetune.ipynb). It installs dependencies, prepares data and starts LoRA training.
 
 ## Project structure
 
 ```text
 .
-├── data/                  # small, clearly synthetic demo examples
-├── notebooks/             # Google Colab walkthrough
-├── results/               # generated evaluation reports
+├── data/
+│   ├── sample_questions.csv
+│   └── processed/              # generated splits (not committed)
+├── notebooks/
+│   └── colab_finetune.ipynb
+├── results/                    # generated reports (not committed)
 ├── src/
-│   ├── cli.py             # command-line interface
-│   ├── data.py            # dataset loading and deterministic splits
-│   ├── modeling.py        # model loading and prediction
-│   ├── prompting.py       # few-shot prompt construction
-│   ├── training.py        # LoRA training
-│   └── evaluation.py      # metrics and result export
+│   ├── cli.py
+│   ├── data.py
+│   ├── evaluation.py
+│   ├── modeling.py
+│   ├── prompting.py
+│   └── training.py
 ├── tests/
 ├── requirements.txt
 └── requirements-colab.txt
 ```
 
+## Tests
+
+```bash
+pip install -r requirements.txt
+pip install pytest
+pytest -q
+```
+
+The tests cover prompt construction and label parsing, evaluation metrics, and deterministic/disjoint data splits. Model training and live inference require downloading model weights; LoRA training additionally requires a CUDA GPU.
+
 ## Limitations
 
-- A 0.5B model may struggle with long mathematical problem statements; the task is classification, not solving the math.
-- Results on a small subset are illustrative and should not be generalized to all educational content.
-- Latency depends strongly on GPU/CPU, batch size, model download/cache state, and generation settings.
-- Adapter training is a GPU workload; the Colab notebook is the recommended path.
-- Few-shot prompting and LoRA are compared as practical approaches, not as a claim that one technique is always superior.
+- The 0.5B model may struggle with long problem statements; this task is classification, not mathematical problem solving.
+- Results from a small subset are illustrative and should not be generalized to all educational content.
+- Latency depends on hardware, batch size, model download/cache state, and generation settings.
+- Fine-tuning requires a GPU and introduces adapter storage and maintenance.
+- Prompting and LoRA are compared as practical choices, not as a claim that one technique is always superior.
 
 ## Interview-ready explanation
 
-1. **Problem:** classify an educational question into a mathematical subject.
-2. **Baseline:** provide labeled examples in the prompt and ask the base model for one label.
-3. **Adaptation:** train low-rank adapters while freezing the base model.
-4. **Evaluation:** use exactly the same held-out examples and macro F1 as well as accuracy.
-5. **Decision:** choose fine-tuning only when gains justify training, maintenance, and deployment complexity.
+1. **Problem:** classify a math problem into its subject.
+2. **Baseline:** show labeled examples in the prompt and ask the base model for one label.
+3. **Adaptation:** freeze Qwen's base weights and train small LoRA matrices.
+4. **Evaluation:** compare both methods on the same held-out examples using accuracy and macro F1, then inspect latency.
+5. **Decision:** fine-tune only when the quality improvement is worth the extra training and maintenance cost.
 
 ## References
 
 - Hendrycks et al., [Measuring Mathematical Problem Solving With the MATH Dataset](https://arxiv.org/abs/2103.03874).
+- [Hendrycks MATH dataset card](https://huggingface.co/datasets/EleutherAI/hendrycks_math).
 - [Qwen2.5-0.5B-Instruct model card](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct).
 - [Hugging Face PEFT / LoRA documentation](https://huggingface.co/docs/peft/index).
 
 ## License
 
-Code in this repository is released under the MIT License. The dataset and model remain subject to their respective upstream terms; consult their source pages before redistribution or commercial use.
+Code in this repository is released under the MIT License. Dataset and model weights remain subject to their upstream terms; consult the linked source pages before redistribution or commercial use.
