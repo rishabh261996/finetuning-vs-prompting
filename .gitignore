@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.cache/
+huggingface/
+artifacts/
+results/*.csv
+results/*.json
+.ipynb_checkpoints/
