@@ -8,9 +8,9 @@ import pandas as pd
 
 from .data import load_csv, prepare_splits
 from .evaluation import evaluate_predictions, write_report
-from .modeling import DEFAULT_MODEL, generate, load_model
 from .prompting import build_prompt, parse_label
-from .training import train_lora
+
+DEFAULT_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
 
 
 def _examples(train: pd.DataFrame, count: int, seed: int = 42) -> list[dict[str, str]]:
@@ -32,6 +32,8 @@ def _examples(train: pd.DataFrame, count: int, seed: int = 42) -> list[dict[str,
 
 def make_predictor(model, tokenizer, examples, adapter: bool = False):
     """Create a predictor using training examples for prompting only."""
+    from .modeling import generate
+
     def predict(question: str):
         prompt = build_prompt(question, [] if adapter else examples)
         output, tokens = generate(model, tokenizer, prompt)
@@ -51,6 +53,8 @@ def command_prepare(args):
 
 
 def command_prompt(args):
+    from .modeling import load_model
+
     train = load_csv("data/processed/train.csv")
     test = load_csv("data/processed/test.csv").head(args.test_size)
     examples = _examples(train, args.shots, args.seed)
@@ -63,6 +67,8 @@ def command_prompt(args):
 
 
 def command_train(args):
+    from .training import train_lora
+
     train_lora(
         train_csv=args.train_csv,
         output_dir=args.output_dir,
@@ -73,6 +79,8 @@ def command_train(args):
 
 
 def command_compare(args):
+    from .modeling import load_model
+
     train = load_csv("data/processed/train.csv")
     test = load_csv("data/processed/test.csv").head(args.test_size)
     examples = _examples(train, args.shots, args.seed)
@@ -96,6 +104,8 @@ def command_compare(args):
 
 
 def command_classify(args):
+    from .modeling import generate, load_model
+
     model, tokenizer = load_model(args.model, args.adapter)
     examples = []
     if not args.adapter:
