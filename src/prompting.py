@@ -30,9 +30,11 @@ def build_prompt(question: str, examples: Sequence[dict[str, str]]) -> str:
 
 
 def parse_label(output: str, labels: Sequence[str] = LABELS) -> str:
-    """Extract a known label from model output; return '__invalid__' if absent."""
-    normalized = output.lower().strip().replace(" ", "_")
-    for label in labels:
-        if re.search(rf"(?<![a-z_]){re.escape(label)}(?![a-z_])", normalized):
+    """Extract the longest exact known label from model output."""
+    normalized = re.sub(r"[^a-z0-9]+", "_", output.lower()).strip("_")
+    # Longest-first prevents 'algebra' being extracted from 'intermediate algebra'.
+    for label in sorted(labels, key=len, reverse=True):
+        pattern = rf"(?:^|_){re.escape(label)}(?:_|$)"
+        if re.search(pattern, normalized):
             return label
     return "__invalid__"
